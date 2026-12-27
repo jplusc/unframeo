@@ -1,3 +1,23 @@
+### jplusc unframeo fork
+
+Note, this **unframeo** is a fork of borje/unframeo
+
+#### in this fork we have added:
+- khaullen's send-video command
+- borje suggested patchs to send-video
+- modifed send-video to automatically grab a mid-video thumbnail if one is not given
+- fixed a race condition on `-net auto` so `-net relay` does not need to be used if you don't have a frame on your local network
+
+
+#### quickstart:
+1. install go ( this project uses go 1.26.x or newer ( https://go.dev/dl/go1.26.12.windows-amd64.msi ) )
+2. clone repo
+3. build project from clone dir:  `go build ./cmd/unframeo`
+4. pair a frame `unframeo pair 1234567890`
+5. send fun stuff `unframeo send somepic.jpg` `unframeo send-video somevideo.mp4`
+6. see rest of readme below for more commands, manage multiple frames, etc.
+
+
 # unframeo
 
 A standalone client that sends photos to a Frameo digital photo frame.
