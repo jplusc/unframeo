@@ -5,8 +5,12 @@ package sdg_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,5 +375,153 @@ func TestRecvDeliversMessagesSentBeforeClose(t *testing.T) {
 	}
 	if string(got) != "last words" {
 		t.Errorf("Recv = %q, want the message sent before the connection ended", got)
+	}
+}
+
+// TestDialAuthenticatesOnlyOneServer checks that racing multiple grid servers
+// sends our client identity (VOCH) to only one server. Frameo's grid drops an
+// earlier session when another server authenticates the same client key, so
+// racing past TELL/WELC would let a slower server evict the winner.
+func TestDialAuthenticatesOnlyOneServer(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		active   = map[sdgtest.Key]func(){}
+		auths    atomic.Int32
+		servers  []sdg.Endpoint
+		allFakes []*sdgtest.Grid
+	)
+	for range 5 {
+		fake := startGrid(t)
+		fake.OnGridAuth = func(clientPK sdgtest.Key, closeConn func()) {
+			auths.Add(1)
+			mu.Lock()
+			if prev := active[clientPK]; prev != nil {
+				prev()
+			}
+			active[clientPK] = closeConn
+			mu.Unlock()
+		}
+		allFakes = append(allFakes, fake)
+		servers = append(servers, sdg.Endpoint{Host: fake.Host(), Port: fake.Port()})
+	}
+
+	id, err := sdg.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	g, err := sdg.Dial(ctx, servers, id, testOptions())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer g.Close()
+
+	// Give any losing probes time to settle if they were still running.
+	time.Sleep(100 * time.Millisecond)
+
+	if n := auths.Load(); n != 1 {
+		t.Errorf("%d grid servers received VOCH, want 1", n)
+	}
+	select {
+	case <-g.Done():
+		t.Fatalf("winning grid connection was closed: %v", g.Err())
+	default:
+	}
+	_ = allFakes
+}
+
+// TestDialFallsBackIfFirstCandidateFailsAfterIdentify checks that a server
+// answering TELL/WELC and then dropping the connection before completing
+// VOCH/negotiate does not prevent Dial from falling back to another server.
+func TestDialFallsBackIfFirstCandidateFailsAfterIdentify(t *testing.T) {
+	fake := startGrid(t)
+
+	// A half-broken listener that answers TELL with a valid WELC and hangs up.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		nc, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer nc.Close()
+		var hdr [2]byte
+		if _, err := io.ReadFull(nc, hdr[:]); err != nil {
+			return
+		}
+		buf := make([]byte, binary.BigEndian.Uint16(hdr[:]))
+		if _, err := io.ReadFull(nc, buf); err != nil {
+			return
+		}
+		// Reply with WELC carrying fake's public key, then close on the next read.
+		welc := make([]byte, 2+8+32)
+		binary.BigEndian.PutUint16(welc[0:2], 40)
+		copy(welc[2:6], []byte{0xf0, 0x9f, 0x90, 0x9f})
+		copy(welc[6:10], "WELC")
+		copy(welc[10:42], fake.Long.Public[:])
+		_, _ = nc.Write(welc)
+		// Wait briefly for client to start HELO, then hang up.
+		_, _ = nc.Read(make([]byte, 1))
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var brokenPort int
+	for _, r := range portStr {
+		brokenPort = brokenPort*10 + int(r-'0')
+	}
+
+	id, err := sdg.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := testOptions()
+	opt.ServerKeys = []sdg.Key{sdg.Key(fake.Long.Public)}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	g, err := sdg.Dial(ctx, []sdg.Endpoint{
+		{Host: host, Port: brokenPort},
+		{Host: fake.Host(), Port: fake.Port()},
+	}, id, opt)
+	if err != nil {
+		t.Fatalf("Dial should have fallen back after post-WELC failure: %v", err)
+	}
+	_ = g.Close()
+}
+
+// TestGridCallReportsDisconnectCause checks that calling Connect on a grid
+// connection that died with an error reports that underlying error instead of
+// hiding it behind ErrClosed.
+func TestGridCallReportsDisconnectCause(t *testing.T) {
+	fake := startGrid(t)
+	closeCh := make(chan func(), 1)
+	fake.OnGridAuth = func(_ sdgtest.Key, closeConn func()) {
+		closeCh <- closeConn
+	}
+
+	g := dial(t, fake)
+	closeServerConn := <-closeCh
+	closeServerConn()
+
+	select {
+	case <-g.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("grid did not notice server closing")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var peer sdg.PeerID
+	_, err := g.Connect(ctx, peer, "framedump")
+	if err == nil {
+		t.Fatal("Connect succeeded on a dead grid")
+	}
+	if errors.Is(err, sdg.ErrClosed) {
+		t.Errorf("err = %v, want underlying disconnect error rather than ErrClosed", err)
 	}
 }

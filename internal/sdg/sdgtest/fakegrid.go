@@ -36,6 +36,10 @@ type Grid struct {
 	// MisrouteTo, when set, makes the grid connect every caller to this device
 	// whatever peer id they asked for, standing in for a compromised grid.
 	MisrouteTo *Key
+	// OnGridAuth, when non-nil, is called each time a client finishes the grid
+	// handshake (VOCH/REDY). Tests use it to count how many servers received
+	// the client's identity or to evict an earlier session for the same key.
+	OnGridAuth func(clientPK Key, closeConn func())
 
 	gridLn  net.Listener
 	relayLn net.Listener
@@ -203,6 +207,9 @@ func (g *Grid) handleGrid(nc net.Conn) {
 	if err := t.handshake(NeedCertificate); err != nil {
 		g.record(fmt.Errorf("grid handshake: %w", err))
 		return
+	}
+	if g.OnGridAuth != nil {
+		g.OnGridAuth(t.clientLongPK, func() { _ = nc.Close() })
 	}
 	for {
 		data, err := t.Recv()

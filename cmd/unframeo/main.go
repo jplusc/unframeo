@@ -610,12 +610,23 @@ func startGrid(ctx context.Context, cfg *config.Config, o *options) <-chan gridD
 }
 
 // awaitGrid takes the grid connection already being dialled, or dials one now.
+// If the pre-dialled connection closed while local discovery was still running,
+// it dials a fresh one instead of handing back a dead session.
 func awaitGrid(ctx context.Context, cfg *config.Config, o *options, started <-chan gridDial) (*sdg.Grid, error) {
 	if started == nil {
 		return dialGrid(ctx, cfg, o)
 	}
 	r := <-started
-	return r.g, r.err
+	if r.err != nil {
+		return nil, r.err
+	}
+	select {
+	case <-r.g.Done():
+		o.logger().Debug("pre-dialled grid connection closed during discovery, redialling", "err", r.g.Err())
+		return dialGrid(ctx, cfg, o)
+	default:
+		return r.g, nil
+	}
 }
 
 // closeGrid disposes of a grid connection nobody waited for, once it arrives.
