@@ -352,8 +352,11 @@ func TestSendVideoFromTheCommandLine(t *testing.T) {
 	if len(got) != 1 || len(got[0].Extras) != 1 || got[0].Media.GetCaption() != "Walk" {
 		t.Fatalf("the frame holds %+v", got)
 	}
-	if _, err := runCLI(t, "-server", server, "send-video", video); err == nil {
-		t.Error("send-video without a thumbnail was accepted")
+	if _, err := runCLI(t, "-server", server, "send-video"); err == nil {
+		t.Error("send-video with no arguments was accepted")
+	}
+	if _, err := runCLI(t, "-server", server, "send-video", video, thumb, "extra"); err == nil {
+		t.Error("send-video with too many arguments was accepted")
 	}
 }
 

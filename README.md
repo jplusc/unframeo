@@ -16,8 +16,9 @@ can be fed from a script or a server instead of from the phone app.
     info                 describe the frame and how big its screen is
     send <file|url>...   send photos, from disk or from the web
     send-batch           send photos described by JSON lines on stdin
-    send-video <video> <thumbnail>
-                         send a video with the still the frame shows for it
+    send-video <video> [<thumbnail>]
+                         send a video with an optional still (auto-extracted
+                         with ffmpeg if omitted)
     list                 list the photos on the frame
     get <id>... | all    copy photos off the frame into files
     hide <id>...         hide photos without removing them
@@ -51,10 +52,16 @@ stops a photo being displayed.
 `send-video` sends the file as it is, so it has to be one the frame plays: the
 app transcodes to H.264 with AAC audio in an mp4, no larger than the `Max
 video` that `info` reports, and sends a webp still alongside it, which the
-frame shows until the video plays. With ffmpeg, for example:
+frame shows until the video plays. If no thumbnail file is given, `send-video`
+extracts a mid-frame webp automatically using `ffprobe` and `ffmpeg` from
+`PATH`. With ffmpeg, for example:
 
     ffmpeg -i in.mov -vf "scale='min(1920,iw)':'min(1088,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" \
         -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart clip.mp4
+    unframeo -taken 2025-07-14T18:30:00+02:00 send-video clip.mp4
+
+Or pass a specific thumbnail explicitly as a second argument:
+
     ffmpeg -i clip.mp4 -frames:v 1 -c:v libwebp -quality 85 clip.webp
     unframeo -taken 2025-07-14T18:30:00+02:00 send-video clip.mp4 clip.webp
 
